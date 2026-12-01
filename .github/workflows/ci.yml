@@ -101,8 +101,19 @@ jobs:
           code=$?
           set -e
           echo "exit code: $code"
-          test "$code" -eq 2
+          test "$code" -eq 3
           test ! -f artifacts-gate/model.joblib
+
+      - name: Bad settings exit with 2, not the gate's 3
+        run: |
+          for args in "--dataset mnist" "--min-accuracy 1.5" "--dataset iris --cv-folds 41"; do
+            set +e
+            docker run --rm lab5-trainer:ci $args --output-dir /tmp/out
+            code=$?
+            set -e
+            echo "$args -> exit code $code"
+            test "$code" -eq 2
+          done
 
       - name: Upload training artifacts
         uses: actions/upload-artifact@v7

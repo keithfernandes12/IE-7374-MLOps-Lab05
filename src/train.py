@@ -15,7 +15,10 @@ so both of these work:
     docker run --rm -v ./artifacts:/app/artifacts lab5-trainer --n-estimators 200
     docker run --rm -v ./artifacts:/app/artifacts -e N_ESTIMATORS=200 lab5-trainer
 
-Exit codes: 0 = trained and passed the gate, 2 = trained but failed the gate.
+Exit codes:
+    0 = trained and passed the quality gate
+    2 = bad configuration (argparse uses 2 for invalid arguments, so the checks in run() do too)
+    3 = trained but failed the quality gate, no model saved
 """
 
 from __future__ import annotations
@@ -44,7 +47,8 @@ DATASETS = {
 }
 
 EXIT_OK = 0
-EXIT_GATE_FAILED = 2
+EXIT_BAD_CONFIG = 2
+EXIT_GATE_FAILED = 3
 
 
 def _env(name: str, default: str) -> str:
@@ -70,6 +74,13 @@ def _test_size(value: str) -> float:
     return size
 
 
+def _fraction(value: str) -> float:
+    number = float(value)
+    if not 0.0 <= number <= 1.0:
+        raise argparse.ArgumentTypeError("must be between 0 and 1")
+    return number
+
+
 def _positive_int(value: str) -> int:
     number = int(value)
     if number < 1:
@@ -86,7 +97,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--test-size", type=_test_size, default=_env("TEST_SIZE", "0.2"))
     parser.add_argument("--cv-folds", type=_positive_int, default=_env("CV_FOLDS", "5"))
     parser.add_argument("--seed", type=int, default=_env("SEED", "42"))
-    parser.add_argument("--min-accuracy", type=float, default=_env("MIN_ACCURACY", "0.90"),
+    parser.add_argument("--min-accuracy", type=_fraction, default=_env("MIN_ACCURACY", "0.90"),
                         help="quality gate: the model is only saved if test accuracy reaches this")
     parser.add_argument("--output-dir", type=Path, default=_env("OUTPUT_DIR", "artifacts"))
     args = parser.parse_args(argv)
@@ -100,6 +111,14 @@ def load_data(name: str):
     """Return X, y and the class names for one of the built-in scikit-learn datasets (no download needed)."""
     bunch = DATASETS[name]()
     return bunch.data, bunch.target, [str(c) for c in bunch.target_names]
+
+
+def split(X, y, test_size: float, seed: int):
+    """Stratified train/test split, so the class balance is the same in both parts.
+
+    Kept as its own function so the tests can rebuild exactly the same held-out rows.
+    """
+    return train_test_split(X, y, test_size=test_size, random_state=seed, stratify=y)
 
 
 def fingerprint(*arrays: np.ndarray) -> str:
@@ -124,7 +143,11 @@ def build_model(n_estimators: int, max_depth: int | None, seed: int) -> RandomFo
 
 
 def evaluate(model, X_test, y_test, class_names: list[str]) -> dict:
-    """Scores on the held-out test set. The original lab created a test split but never used it."""
+    """Scores on the held-out test set. The original lab created a test split but never used it.
+
+    Values are unrounded here, so the quality gate compares the exact accuracy;
+    they are rounded only when written to metrics.json.
+    """
     predictions = model.predict(X_test)
     probabilities = model.predict_proba(X_test)
     if len(class_names) == 2:
@@ -132,9 +155,9 @@ def evaluate(model, X_test, y_test, class_names: list[str]) -> dict:
     else:
         roc_auc = roc_auc_score(y_test, probabilities, multi_class="ovr")
     return {
-        "accuracy": round(float(accuracy_score(y_test, predictions)), 4),
-        "f1_macro": round(float(f1_score(y_test, predictions, average="macro")), 4),
-        "roc_auc": round(float(roc_auc), 4),
+        "accuracy": float(accuracy_score(y_test, predictions)),
+        "f1_macro": float(f1_score(y_test, predictions, average="macro")),
+        "roc_auc": float(roc_auc),
         "confusion_matrix": {
             "labels": class_names,
             "matrix": confusion_matrix(y_test, predictions).tolist(),
@@ -155,10 +178,15 @@ def _atomic_dump(model, path: Path) -> None:
 
 def run(args: argparse.Namespace) -> int:
     X, y, class_names = load_data(args.dataset)
-    # stratify keeps the class balance the same in train and test
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=args.test_size, random_state=args.seed, stratify=y
-    )
+    X_train, X_test, y_train, y_test = split(X, y, args.test_size, args.seed)
+
+    # Every CV fold needs at least one row of each class. scikit-learn only warns about this
+    # and then produces meaningless fold scores, so treat it as a configuration error.
+    smallest_class = int(np.bincount(y_train).min())
+    if args.cv_folds > smallest_class:
+        print(f"Bad configuration: --cv-folds {args.cv_folds} is more than the smallest class in the "
+              f"training data ({smallest_class} rows). Use at most {smallest_class}.", file=sys.stderr)
+        return EXIT_BAD_CONFIG
 
     model = build_model(args.n_estimators, args.max_depth, args.seed)
     folds = StratifiedKFold(n_splits=args.cv_folds, shuffle=True, random_state=args.seed)
@@ -179,7 +207,12 @@ def run(args: argparse.Namespace) -> int:
 
     metrics = {
         "dataset": args.dataset,
-        "test": test_metrics,
+        "test": {
+            "accuracy": round(test_metrics["accuracy"], 4),
+            "f1_macro": round(test_metrics["f1_macro"], 4),
+            "roc_auc": round(test_metrics["roc_auc"], 4),
+            "confusion_matrix": test_metrics["confusion_matrix"],
+        },
         "cross_validation": None if cv_scores is None else {
             "folds": args.cv_folds,
             "accuracy_mean": round(float(cv_scores.mean()), 4),

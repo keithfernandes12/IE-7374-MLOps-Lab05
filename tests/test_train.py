@@ -50,6 +50,8 @@ def test_cli_flag_beats_env_var(monkeypatch):
     ["--n-estimators", "0"],
     ["--max-depth", "0"],
     ["--test-size", "0.9"],
+    ["--min-accuracy", "1.5"],
+    ["--min-accuracy", "-0.1"],
 ])
 def test_invalid_cli_values_are_rejected(argv):
     with pytest.raises(SystemExit):
@@ -81,11 +83,18 @@ def test_run_writes_all_artifacts(tmp_path):
     assert metadata["model"]["sha256"] == train.sha256_file(tmp_path / "model.joblib")
 
 
-def test_saved_model_loads_and_predicts(tmp_path):
+def held_out_accuracy(model_dir, dataset="breast_cancer", test_size=0.2, seed=42):
+    """Load the saved model and score it on the same held-out rows train.py used."""
+    model = joblib.load(model_dir / "model.joblib")
+    X, y, _ = train.load_data(dataset)
+    _, X_test, _, y_test = train.split(X, y, test_size, seed)
+    return model.score(X_test, y_test)
+
+
+def test_saved_model_matches_reported_test_accuracy(tmp_path):
     train.main(FAST + ["--output-dir", str(tmp_path)])
-    model = joblib.load(tmp_path / "model.joblib")
-    X, y, _ = train.load_data("breast_cancer")
-    assert (model.predict(X[:50]) == y[:50]).mean() > 0.9
+    reported = read_json(tmp_path / "metrics.json")["test"]["accuracy"]
+    assert round(held_out_accuracy(tmp_path), 4) == reported
 
 
 def test_same_seed_gives_byte_identical_model(tmp_path):
@@ -106,11 +115,37 @@ def test_different_seed_gives_different_model(tmp_path):
 def test_quality_gate_failure_saves_no_model(tmp_path):
     # Train once so an old model is present, then fail the gate: the stale model must be removed.
     train.main(FAST + ["--output-dir", str(tmp_path)])
-    code = train.main(FAST + ["--min-accuracy", "1.01", "--output-dir", str(tmp_path)])
+    code = train.main(FAST + ["--min-accuracy", "1.0", "--output-dir", str(tmp_path)])
     assert code == train.EXIT_GATE_FAILED
     assert not (tmp_path / "model.joblib").exists()
     assert read_json(tmp_path / "metrics.json")["quality_gate"]["passed"] is False
     assert read_json(tmp_path / "metadata.json")["model"]["sha256"] is None
+
+
+def test_gate_failure_and_bad_config_have_different_exit_codes():
+    # A scheduler must be able to tell "model too weak" from "job misconfigured"
+    assert train.EXIT_GATE_FAILED not in (train.EXIT_OK, train.EXIT_BAD_CONFIG)
+    with pytest.raises(SystemExit) as error:
+        train.parse_args(["--dataset", "mnist"])
+    assert error.value.code == train.EXIT_BAD_CONFIG
+
+
+def test_gate_uses_unrounded_accuracy(tmp_path):
+    # Just above the true accuracy must fail, even where rounding to 4 decimals would hide the gap
+    train.main(FAST + ["--output-dir", str(tmp_path / "first")])
+    exact = held_out_accuracy(tmp_path / "first")
+    # str() of a float round-trips exactly, so "at" really is the exact accuracy
+    at, just_above = str(exact), str(exact + 1e-9)
+    assert round(exact + 1e-9, 4) == round(exact, 4)  # the old rounded comparison would have passed this
+    assert train.main(FAST + ["--min-accuracy", at, "--output-dir", str(tmp_path / "at")]) == train.EXIT_OK
+    assert train.main(FAST + ["--min-accuracy", just_above, "--output-dir", str(tmp_path / "above")]) == train.EXIT_GATE_FAILED
+
+
+def test_too_many_cv_folds_is_a_config_error(tmp_path):
+    # Iris has 40 training rows per class, so 41 folds can't each contain every class
+    code = train.main(["--dataset", "iris", "--cv-folds", "41", "--output-dir", str(tmp_path)])
+    assert code == train.EXIT_BAD_CONFIG
+    assert not any(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("dataset", ["iris", "wine"])

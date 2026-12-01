@@ -18,9 +18,9 @@ I first completed the original lab as written: build an image that trains a Rand
 | Dataset | Iris (150 rows) | Breast Cancer Wisconsin (569 rows, 30 features) by default; Iris and Wine selectable |
 | Evaluation | Test split created but never scored | Stratified split, 5-fold CV, test accuracy / macro F1 / ROC AUC / confusion matrix |
 | Configuration | Hardcoded | CLI flags or env vars (`--n-estimators 200` or `-e N_ESTIMATORS=200`), validated |
-| Quality gate | None | Model saved only if test accuracy ≥ `--min-accuracy` (default 0.90); otherwise exit code 2 |
+| Quality gate | None | Model saved only if test accuracy ≥ `--min-accuracy` (default 0.90); otherwise exit code 3 (bad settings exit with 2) |
 | Traceability | None | `metadata.json` records params, library versions, data SHA-256, model SHA-256, git SHA and image version; OCI labels on the image |
-| Tests | None | 16 pytest tests |
+| Tests | None | 21 pytest tests |
 | CI | None | GitHub Actions: unit tests, original lab build/save/run, image build, reproducibility and quality-gate checks |
 
 ## Files
@@ -40,7 +40,7 @@ src/
 └── train.py            load data → CV → fit → evaluate → quality gate → write artifacts
 
 tests/
-└── test_train.py       config, artifacts, reproducibility, gate, multiclass datasets
+└── test_train.py       config, artifacts, reproducibility, gate, exit codes, multiclass datasets
 
 Dockerfile              multi-stage, pinned base, non-root, ENTRYPOINT python train.py
 .dockerignore           build context is just requirements.txt + src/
@@ -72,7 +72,22 @@ Quality gate passed (>= 0.9). Saved /app/artifacts/model.joblib sha256=741aceffe
 
 `artifacts/` on your machine now holds the model and its records. Load it like any scikit-learn model: `joblib.load("artifacts/model.joblib")`.
 
-> **Linux hosts:** the container runs as UID 10001, which can't write to a folder you own. Add `--user "$(id -u):$(id -g)"` to `docker run` (this is what CI does). Docker Desktop on Windows/macOS doesn't need it.
+> **Linux hosts:** the container runs as UID 10001, which can't write to a folder you own. Create the folder yourself first, then run the container as your own user (this is what CI does):
+>
+> ```bash
+> mkdir -p artifacts
+> docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/artifacts:/app/artifacts" lab5-trainer:v1
+> ```
+>
+> The `mkdir` matters: if the folder doesn't exist, Docker creates it owned by root, and then even `--user` can't write to it. Docker Desktop on Windows/macOS needs neither step.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Trained, passed the quality gate, model saved |
+| `2` | Bad settings, e.g. an unknown dataset, `--min-accuracy` outside 0–1, or more CV folds than rows in the smallest class. Nothing is trained |
+| `3` | Trained but failed the quality gate. `metrics.json` and `metadata.json` are written, `model.joblib` is not |
 
 ### Changing settings
 
@@ -82,9 +97,9 @@ Quality gate passed (>= 0.9). Saved /app/artifacts/model.joblib sha256=741aceffe
 | `--n-estimators` | `N_ESTIMATORS` | `100` | ≥ 1 |
 | `--max-depth` | `MAX_DEPTH` | `none` | ≥ 1 or `none` |
 | `--test-size` | `TEST_SIZE` | `0.2` | 0.05–0.5 |
-| `--cv-folds` | `CV_FOLDS` | `5` | 1 skips CV |
+| `--cv-folds` | `CV_FOLDS` | `5` | 1 skips CV; at most the row count of the smallest class |
 | `--seed` | `SEED` | `42` | |
-| `--min-accuracy` | `MIN_ACCURACY` | `0.90` | quality gate |
+| `--min-accuracy` | `MIN_ACCURACY` | `0.90` | quality gate, 0–1 |
 | `--output-dir` | `OUTPUT_DIR` | `/app/artifacts` | `artifacts/` when run without Docker |
 
 A flag wins over an env var. Examples:
@@ -102,7 +117,7 @@ Python 3.12:
 python -m venv .venv
 .venv\Scripts\activate          # Windows; on macOS/Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest                          # 16 passed
+pytest                          # 21 passed
 ```
 
 ## What gets saved
@@ -144,23 +159,27 @@ pytest                          # 16 passed
 - **Reproducible by construction, then checked.** Three things have to be fixed for the same model to come out every time: the base image (pinned by digest), the library versions (pinned in `requirements.txt`), and the randomness (`random_state` everywhere, and `n_jobs=1` so results don't depend on the machine's core count). A test and a CI step both train twice and compare the model files byte for byte.
 - **Artifacts live outside the container.** A container should be disposable. In the original lab, `docker diff` shows `A /app/iris_model.pkl`: the model only exists in that one stopped container's writable layer, and `docker run --rm` would throw it away.
 - **Timestamps only in `metadata.json`.** Keeping run-specific data out of `metrics.json` and the model means reproducibility can be checked with a plain `cmp`.
-- **Quality gate as an exit code.** A scheduler (Airflow, a CI job, Kubernetes) only needs the exit code to know whether to promote the model. A failed run still writes `metrics.json` saying why, and removes any older `model.joblib` in the folder so it can't be mistaken for this run's output.
+- **Quality gate as an exit code.** A scheduler (Airflow, a CI job, Kubernetes) only needs the exit code to know whether to promote the model. A failed run still writes `metrics.json` saying why, and removes any older `model.joblib` in the folder so it can't be mistaken for this run's output. The gate uses **3**, not 2, because `argparse` already exits with 2 for bad arguments; with separate codes a scheduler can tell "the model is too weak" from "the job is misconfigured".
+- **The gate compares the exact accuracy.** Scores are rounded to 4 decimals only when written to `metrics.json`. Comparing the rounded value would let a model at 0.89996 pass a 0.90 gate.
 - **Settings by env var or flag.** Env vars suit orchestration (`docker run -e`, compose, Kubernetes); flags suit a person at a terminal. `ENTRYPOINT ["python", "train.py"]` lets flags go straight after the image name.
 - **Multi-stage build.** The builder stage has pip and its cache; the runtime stage only gets the finished virtual environment and `train.py`. Of the 128 MB saved image, the venv (NumPy, SciPy, scikit-learn) is most of it.
 - **Fixed non-root UID.** If the container is ever compromised it isn't root, and a fixed UID (10001) makes it predictable which host user needs write access to a mounted folder.
 
 ## Verifying it works
 
-All of these were run locally on Windows (Docker Desktop 29.9.2) and run in CI on Ubuntu on every push:
+All of these were run locally on Windows (Docker Desktop 4.97.0, Docker Engine 29.9.2) and run in CI on Ubuntu on every push:
 
 | Check | Command | Result |
 |---|---|---|
-| Unit tests | `pytest` | 16 passed in 2.4 s |
+| Unit tests | `pytest` | 21 passed in 2.7 s |
 | Same image, two runs | train into `artifacts-run1/` and `artifacts-run2/`, then `sha256sum` | Both `741aceff…80ba2`; `metrics.json` identical |
+| Different machine, fresh build | CI builds the image from scratch on Ubuntu and trains | Same `741aceff…80ba2` as on Windows |
 | Env override | `-e DATASET=wine -e N_ESTIMATORS=300` | Wine, test accuracy 1.000 |
 | Flag override | `--dataset iris --max-depth 3` | Iris, test accuracy 0.967 |
-| Quality gate | `--min-accuracy 0.99` | `Quality gate FAILED: accuracy 0.9561 < 0.99`, exit code 2, no `model.joblib` |
+| Quality gate | `--min-accuracy 0.99` | `Quality gate FAILED: accuracy 0.9561 < 0.99`, exit code 3, no `model.joblib` |
 | Bad input | `--dataset mnist` | `invalid choice: 'mnist'`, exit code 2 |
+| Bad input | `--min-accuracy 1.5` | `must be between 0 and 1`, exit code 2 |
+| Bad input | `--dataset iris --cv-folds 41` | `more than the smallest class in the training data (40 rows)`, exit code 2 |
 | Non-root | `docker image inspect --format '{{.Config.User}}'` | `trainer` (`uid=10001`) |
 | Size | `docker save lab5-trainer:v1 > lab5_image.tar` | 128 MB (original: 551 MB) |
 

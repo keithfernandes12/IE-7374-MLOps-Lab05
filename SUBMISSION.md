@@ -16,12 +16,13 @@
    - Writes `model.joblib`, `metrics.json` and `metadata.json` to a mounted `/app/artifacts` folder
    - Breast Cancer dataset by default (Iris and Wine selectable), stratified split, 5-fold CV, test accuracy, macro F1, ROC AUC and a confusion matrix
    - Settings by CLI flag or environment variable, with input validation
-   - A quality gate: below the minimum test accuracy, the run exits with code 2 and saves no model
-   - 16 pytest tests and a GitHub Actions workflow
+   - A quality gate: below the minimum test accuracy, the run exits with code 3 and saves no model (bad settings exit with 2, so the two failures can be told apart)
+   - 21 pytest tests and a GitHub Actions workflow
+3. **Audited my own work** and fixed what I found: the gate originally shared exit code 2 with `argparse` errors, compared the rounded accuracy, and accepted `--min-accuracy` values outside 0–1; too many CV folds only produced a warning; the Linux instructions missed a `mkdir` step; and the non-root user had no home directory.
 
 ## Results
 
-Breast Cancer, 100 trees, seed 42: CV accuracy 0.963 ± 0.018, test accuracy **0.956**, macro F1 0.953, ROC AUC 0.994. The gate passes at 0.90 and correctly fails at 0.99 (exit code 2, no model saved).
+Breast Cancer, 100 trees, seed 42: CV accuracy 0.963 ± 0.018, test accuracy **0.956**, macro F1 0.953, ROC AUC 0.994. The gate passes at 0.90 and correctly fails at 0.99 (exit code 3, no model saved).
 
 **Reproducibility:** two runs of the same image produce a byte-identical model (`sha256 741aceff…80ba2`) and identical `metrics.json`, locally on Windows and in CI on Ubuntu.
 

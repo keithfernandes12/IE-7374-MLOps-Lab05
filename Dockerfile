@@ -37,8 +37,10 @@ ENV PATH="/opt/venv/bin:$PATH" \
     OUTPUT_DIR=/app/artifacts
 
 # Fixed, non-root user. A fixed UID makes it easy to give the user write access to a mounted folder.
-RUN groupadd --system --gid 10001 trainer \
- && useradd --system --uid 10001 --gid trainer --no-create-home --shell /usr/sbin/nologin trainer
+# Not --system: system accounts must have a UID below 1000, and useradd warns about 10001.
+# A real home directory, because HOME points there and some libraries write caches to it.
+RUN groupadd --gid 10001 trainer \
+ && useradd --uid 10001 --gid trainer --create-home --shell /usr/sbin/nologin trainer
 
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
