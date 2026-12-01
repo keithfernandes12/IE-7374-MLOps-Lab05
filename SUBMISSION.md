@@ -5,6 +5,7 @@
 **Commits:**
 - [`8a0ae65`](https://github.com/keithfernandes12/IE-7374-MLOps-Lab05/commit/8a0ae65): the original lab as published, in `baseline/`
 - [`4afc7e8`](https://github.com/keithfernandes12/IE-7374-MLOps-Lab05/commit/4afc7e8): rebuilt as a reproducible training image, with tests and CI
+- [`fe2763e`](https://github.com/keithfernandes12/IE-7374-MLOps-Lab05/commit/fe2763e): fixes from a self-audit (exit codes, gate rounding, input validation, Linux instructions)
 
 ## What I did
 
