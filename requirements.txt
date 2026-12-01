@@ -1,0 +1,9 @@
+# Exact versions so every build installs the same libraries (resolved on python:3.12.16-slim, Nov 2026).
+# The original lab used unpinned `scikit-learn` and `joblib`, so two builds a month apart could train different models.
+scikit-learn==1.9.1
+joblib==1.6.0
+numpy==2.5.5
+scipy==1.18.1
+threadpoolctl==3.8.0
+narwhals==2.30.0
+cloudpickle==3.1.3

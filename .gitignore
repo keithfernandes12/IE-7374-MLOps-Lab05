@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+pytest-report.xml
+
+# Training output and saved images are build products, not source
+artifacts/
+artifacts-*/
+*.tar
+*.pkl
+*.joblib
